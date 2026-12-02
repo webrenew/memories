@@ -4,23 +4,28 @@
 // the error reaches `beforeSend` most markers can be gone. The tracker therefore records
 // the first sighting of a marker in a sticky flag, starting before hydration.
 
-// Markers seen in the MEMORIES-7 replay recordings.
-export const PAGE_MODIFIER_SELECTOR = [
-  // Chrome / Google Translate: html class, its stylesheet, and the <font> text wrappers.
+// Markers on <html>. These are the signal the observer relies on: Chrome Translate always
+// sets html.translated-*, Dark Reader html[data-darkreader-mode], Noir html[data-noir-*].
+const HTML_MARKER_SELECTOR = [
   "html.translated-ltr",
   "html.translated-rtl",
-  'link[href*="translate_http"]',
-  'font[dir="auto"][style*="vertical-align: inherit"]',
-  // Dark Reader: html attribute, meta tag, and its <style> elements.
   "html[data-darkreader-mode]",
-  'meta[name="darkreader"]',
-  "style.darkreader",
-  // Noir (Safari dark mode): html attribute and its <style> elements.
   "html[data-noir-inline-color-scheme]",
-  "style.noir",
 ].join(",")
 
-// The <html> attributes the markers above live in.
+// Markers these tools add to <head>: Translate's stylesheet, Dark Reader's meta and styles,
+// Noir's styles.
+const HEAD_MARKER_SELECTOR = ['link[href*="translate_http"]', 'meta[name="darkreader"]', "style.darkreader", "style.noir"].join(",")
+
+// Every marker seen in the MEMORIES-7 replay recordings, for the whole-document check at
+// startup and at report time. Includes Translate's <font> text wrappers in <body>.
+export const PAGE_MODIFIER_SELECTOR = [
+  HTML_MARKER_SELECTOR,
+  HEAD_MARKER_SELECTOR,
+  'font[dir="auto"][style*="vertical-align: inherit"]',
+].join(",")
+
+// The <html> attributes the HTML markers live in.
 const WATCHED_HTML_ATTRIBUTES = ["class", "data-darkreader-mode", "data-noir-inline-color-scheme"]
 
 let pageModified = false
@@ -35,6 +40,33 @@ export function hasPageModifierMarker(doc: Document): boolean {
   }
 }
 
+/** True when an element matches the selector. Never throws. */
+function elementMatches(node: Node, selector: string): boolean {
+  if (!(node instanceof Element)) {
+    return false
+  }
+
+  try {
+    return node.matches(selector)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * True when a batch of mutations adds a marker. Checks only the mutated nodes: the <html>
+ * element for attribute changes, the added nodes for <head> child-list changes.
+ */
+function mutationsAddMarker(mutations: MutationRecord[]): boolean {
+  return mutations.some((mutation) => {
+    if (mutation.type === "attributes") {
+      return elementMatches(mutation.target, HTML_MARKER_SELECTOR)
+    }
+
+    return Array.from(mutation.addedNodes).some((node) => elementMatches(node, HEAD_MARKER_SELECTOR))
+  })
+}
+
 /** Records a marker sighting once and stops watching. */
 function markModified(): void {
   pageModified = true
@@ -43,9 +75,9 @@ function markModified(): void {
 }
 
 /**
- * Starts watching for page-modifier markers. Checks once now, then re-checks whenever an
- * <html> attribute in `WATCHED_HTML_ATTRIBUTES` or the <head> child list changes, and keeps
- * the result once a marker is seen. Call it before hydration (from instrumentation-client).
+ * Starts watching for page-modifier markers. Checks the whole document once now, then checks
+ * each change to a watched <html> attribute or to the <head> child list, and keeps the result
+ * once a marker is seen. Call it before hydration (from instrumentation-client).
  */
 export function trackPageModifications(doc: Document | undefined = currentDocument()): void {
   if (!doc || pageModified || observer) {
@@ -61,8 +93,8 @@ export function trackPageModifications(doc: Document | undefined = currentDocume
     return
   }
 
-  observer = new MutationObserver(() => {
-    if (hasPageModifierMarker(doc)) {
+  observer = new MutationObserver((mutations) => {
+    if (mutationsAddMarker(mutations)) {
       markModified()
     }
   })
@@ -70,6 +102,11 @@ export function trackPageModifications(doc: Document | undefined = currentDocume
   if (doc.head) {
     observer.observe(doc.head, { childList: true })
   }
+}
+
+/** True while the tracker's observer is connected. */
+export function isTrackingPageModifications(): boolean {
+  return observer !== null
 }
 
 /**
