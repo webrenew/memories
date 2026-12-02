@@ -1,5 +1,7 @@
 import type { Breadcrumb, BreadcrumbHint, ErrorEvent, EventHint, StackFrame } from "@sentry/nextjs"
 
+import { isPageModified } from "./page-modifiers"
+
 const INJECTED_HOST_PREFIX = "[jshost]"
 const NULL_TAG_NAME_MESSAGE = "Cannot read properties of null (reading 'tagName')"
 
@@ -172,59 +174,16 @@ function isBrowserExtensionError(hint: EventHint): boolean {
   return isExtensionOnlyStack(error.stack)
 }
 
-// React's hydration mismatch errors, matched the way Sentry Replay matches them before it
-// raises a "Hydration Error" issue (production codes 418/419/422/423/425 and dev messages).
-const REACT_HYDRATION_ERROR =
-  /(?:react\.dev\/errors\/|reactjs\.org\/docs\/error-decoder\.html\?invariant=)(?:418|419|422|423|425)\b|does not match server-rendered HTML|Hydration failed because/i
+// A React hydration mismatch: production error #418, or the React 19 dev message. Other
+// hydration codes (419 server-aborted boundary, 422/423 wrapped exceptions) are kept.
+const REACT_HYDRATION_MISMATCH =
+  /(?:react\.dev\/errors\/|reactjs\.org\/docs\/error-decoder\.html\?invariant=)418(?!\d)|Hydration failed because/i
 
-// Markers that a translator or dark-mode extension rewrote the page's DOM. Their edits land
-// before React hydrates, so React sees markup it did not render (MEMORIES-7 replays).
-const PAGE_MODIFIER_SELECTOR = [
-  // Chrome / Google Translate: <font> text wrappers, html class, injected stylesheet.
-  'font[dir="auto"][style*="vertical-align: inherit"]',
-  "html.translated-ltr",
-  "html.translated-rtl",
-  'link[href*="translate_http"]',
-  // Dark Reader: html attributes, meta tag, and the sync <style> it inserts beside page styles.
-  "html[data-darkreader-mode]",
-  'meta[name="darkreader"]',
-  "style.darkreader",
-  // Noir (Safari dark mode): html attribute and its <style> elements.
-  "html[data-noir-inline-color-scheme]",
-  "style.noir",
-].join(",")
-
-/** The part of `Document` the hydration check reads; injectable for tests. */
-interface SelectorRoot {
-  querySelector(selectors: string): unknown
-}
-
-/** True when any exception value on the event is a React hydration mismatch error. */
-function isReactHydrationError(event: ErrorEvent): boolean {
+/** True when any exception value on the event is a React hydration mismatch. */
+function isReactHydrationMismatch(event: ErrorEvent): boolean {
   return (event.exception?.values ?? []).some(
-    (exception) => typeof exception.value === "string" && REACT_HYDRATION_ERROR.test(exception.value)
+    (exception) => typeof exception.value === "string" && REACT_HYDRATION_MISMATCH.test(exception.value)
   )
-}
-
-/**
- * True when the document carries a translator or dark-mode extension marker. Any failure to
- * read the document counts as "not modified", so the event is kept.
- */
-function isPageModifiedBeforeHydration(root: SelectorRoot | undefined): boolean {
-  if (!root) {
-    return false
-  }
-
-  try {
-    return root.querySelector(PAGE_MODIFIER_SELECTOR) !== null
-  } catch {
-    return false
-  }
-}
-
-/** The live document in the browser; undefined where there is none (server, tests). */
-function currentDocument(): SelectorRoot | undefined {
-  return typeof document === "undefined" ? undefined : document
 }
 
 export function filterClientSentryBreadcrumb(
@@ -236,21 +195,17 @@ export function filterClientSentryBreadcrumb(
 
 /**
  * Client `beforeSend`. Drops injected-host errors, errors thrown only by extension scripts,
- * and React hydration errors on pages a translator or dark-mode extension rewrote.
- * Dropping the hydration error here also stops Sentry Replay from raising a "Hydration Error"
- * issue, because Replay adds that marker only to events that survive `beforeSend`.
- * `root` defaults to the live document; tests pass a stand-in.
+ * and React hydration mismatches (#418) on pages a translator or dark-mode extension
+ * rewrote (see `page-modifiers.ts`). Dropping the mismatch here also stops Sentry Replay
+ * from raising a "Hydration Error" issue (MEMORIES-7): Replay adds that marker in the
+ * client's `beforeSendEvent` hook, which only runs for events that survive `beforeSend`.
  */
-export function filterClientSentryEvent(
-  event: ErrorEvent,
-  hint: EventHint,
-  root: SelectorRoot | undefined = currentDocument()
-): ErrorEvent | null {
+export function filterClientSentryEvent(event: ErrorEvent, hint: EventHint): ErrorEvent | null {
   if (isInjectedHostNullTagNameError(event, hint) || isBrowserExtensionError(hint)) {
     return null
   }
 
-  if (isReactHydrationError(event) && isPageModifiedBeforeHydration(root)) {
+  if (isReactHydrationMismatch(event) && isPageModified()) {
     return null
   }
 

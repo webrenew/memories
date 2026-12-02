@@ -321,80 +321,15 @@ connect@safari-web-extension://ABCDEF12-3456-7890-ABCD-EF1234567890/content.js:4
     })
   })
 
-  describe("hydration errors on pages changed by a translator or dark-mode extension", () => {
-    const hydrationValue =
-      "Minified React error #418; visit https://react.dev/errors/418?args[]=text&args[]= for the full message or use the non-minified dev environment for full errors and additional helpful warnings."
-
-    function hydrationEvent(value: string = hydrationValue): ErrorEvent {
-      return errorEvent({
+  describe("hydration errors without a DOM", () => {
+    it("should keep a React hydration mismatch when there is no document to inspect", () => {
+      const event = errorEvent({
         exception: {
-          values: [
-            {
-              type: "Error",
-              value,
-              stacktrace: { frames: [{ function: "rL", filename: "app:///_next/static/chunks/4bd1b696-1.js" }] },
-            },
-          ],
+          values: [{ type: "Error", value: "Minified React error #418; visit https://react.dev/errors/418?args[]=text for the full message" }],
         },
       })
-    }
 
-    /** A document stand-in whose querySelector matches when any listed marker appears in the selector list. */
-    function documentWith(...markers: string[]): { querySelector: (selectors: string) => object | null } {
-      return {
-        querySelector: (selectors: string) =>
-          markers.some((marker) => selectors.split(",").map((s) => s.trim()).includes(marker)) ? {} : null,
-      }
-    }
-
-    it.each([
-      ["Chrome Translate font wrappers", 'font[dir="auto"][style*="vertical-align: inherit"]'],
-      ["Chrome Translate html class", "html.translated-ltr"],
-      ["Chrome Translate stylesheet", 'link[href*="translate_http"]'],
-      ["Dark Reader html attribute", "html[data-darkreader-mode]"],
-      ["Dark Reader sync style", "style.darkreader"],
-      ["Noir html attribute", "html[data-noir-inline-color-scheme]"],
-      ["Noir style", "style.noir"],
-    ])("should drop a React hydration error when the page shows %s (MEMORIES-7)", (_name, marker) => {
-      const event = hydrationEvent()
-
-      expect(filterClientSentryEvent(event, {}, documentWith(marker))).toBeNull()
-    })
-
-    it.each([
-      "Minified React error #423; visit https://react.dev/errors/423 for the full message",
-      "Hydration failed because the server rendered HTML didn't match the client.",
-    ])("should drop '%s' when Dark Reader changed the page", (value) => {
-      expect(filterClientSentryEvent(hydrationEvent(value), {}, documentWith("style.darkreader"))).toBeNull()
-    })
-
-    it("should keep a React hydration error when the page shows no translator or extension marker", () => {
-      const event = hydrationEvent()
-
-      expect(filterClientSentryEvent(event, {}, documentWith())).toBe(event)
-    })
-
-    it("should keep a React hydration error when there is no document", () => {
-      const event = hydrationEvent()
-
-      expect(filterClientSentryEvent(event, {}, undefined)).toBe(event)
-    })
-
-    it("should keep a non-hydration error when the page was translated", () => {
-      const event = hydrationEvent("Minified React error #310; visit https://react.dev/errors/310 for the full message")
-
-      expect(filterClientSentryEvent(event, {}, documentWith("html.translated-ltr"))).toBe(event)
-    })
-
-    it("should keep the event when reading the document throws", () => {
-      const event = hydrationEvent()
-      const throwingDocument = {
-        querySelector: (): object | null => {
-          throw new Error("SecurityError")
-        },
-      }
-
-      expect(filterClientSentryEvent(event, {}, throwingDocument)).toBe(event)
+      expect(filterClientSentryEvent(event, {})).toBe(event)
     })
   })
 

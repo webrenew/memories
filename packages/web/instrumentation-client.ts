@@ -1,5 +1,10 @@
 import * as Sentry from "@sentry/nextjs";
 import { filterClientSentryBreadcrumb, filterClientSentryEvent } from "@/lib/sentry/client-filters";
+import { trackPageModifications } from "@/lib/sentry/page-modifiers";
+
+// Before hydration: remember whether a translator or dark-mode extension rewrote the page,
+// so beforeSend can drop the hydration mismatch it causes (MEMORIES-7).
+trackPageModifications();
 
 Sentry.init({
   dsn: process.env.NEXT_PUBLIC_SENTRY_DSN,
