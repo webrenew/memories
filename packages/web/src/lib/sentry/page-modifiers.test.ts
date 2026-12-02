@@ -141,6 +141,14 @@ describe("page modifier tracking (MEMORIES-7)", () => {
     expect(modifiers.isPageModified(page)).toBe(false)
   })
 
+  it("should not throw when the document has no root element", () => {
+    const page = cleanPage()
+    page.removeChild(page.documentElement)
+
+    expect(() => modifiers.trackPageModifications(page)).not.toThrow()
+    expect(modifiers.isTrackingPageModifications()).toBe(false)
+  })
+
   it("should use the live document when tracking never started", () => {
     expect(modifiers.isPageModified(buildPage('class="translated-ltr"', "", ""))).toBe(true)
     expect(modifiers.isPageModified(cleanPage())).toBe(false)

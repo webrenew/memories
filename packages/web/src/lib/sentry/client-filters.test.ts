@@ -1,5 +1,5 @@
 import type { Breadcrumb, ErrorEvent } from "@sentry/nextjs"
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { filterClientSentryBreadcrumb, filterClientSentryEvent } from "./client-filters"
 
@@ -322,7 +322,13 @@ connect@safari-web-extension://ABCDEF12-3456-7890-ABCD-EF1234567890/content.js:4
   })
 
   describe("hydration errors without a DOM", () => {
+    afterEach(() => {
+      vi.unstubAllGlobals()
+    })
+
     it("should keep a React hydration mismatch when there is no document to inspect", () => {
+      // Pin the premise in the test rather than relying on the file's vitest environment.
+      vi.stubGlobal("document", undefined)
       const event = errorEvent({
         exception: {
           values: [{ type: "Error", value: "Minified React error #418; visit https://react.dev/errors/418?args[]=text for the full message" }],

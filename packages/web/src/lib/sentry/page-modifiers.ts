@@ -89,7 +89,7 @@ export function trackPageModifications(doc: Document | undefined = currentDocume
     return
   }
 
-  if (typeof MutationObserver === "undefined") {
+  if (typeof MutationObserver === "undefined" || !doc.documentElement) {
     return
   }
 
