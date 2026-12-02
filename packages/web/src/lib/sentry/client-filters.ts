@@ -91,12 +91,18 @@ const EXTENSION_FRAME =
   /(?:^|[\s(@])(?:(?:chrome|moz|safari|safari-web|ms-browser)-extension:\/\/|webkit-masked-url:\/\/hidden\/)\S*?:\d+(?::\d+)?\)?$/i
 // A frame line with no script URL, such as "at new Promise (<anonymous>)" or "forEach@[native code]".
 const NATIVE_FRAME = /(?:\((?:<anonymous>|native|index \d+)\)|^at <anonymous>|\[native code\])$/
-// Fetch failures surface through any extension that wraps window.fetch, even for our own requests.
-const NETWORK_FAILURE_MESSAGE = /^(?:Failed to fetch|Load failed|NetworkError when attempting to fetch resource\.?)$/
+// Fetch failures and aborts surface through any extension that wraps window.fetch, even for
+// our own requests. Prefix match, so engine suffixes such as "Load failed (host)" still match.
+const NETWORK_FAILURE_MESSAGE =
+  /^(?:failed to fetch|load failed|networkerror\b|network request failed|the user aborted a request|the operation was aborted)/i
+// A "Name: message" header line, as V8 (and some JSC builds) put before the frames.
+const MESSAGE_HEADER = /^[\w$.]+: /
 
 /**
  * Returns the frame lines of a raw `Error.stack`. V8 frames start with "at " after a
- * message header; Gecko and JSC stacks have no header, so every non-empty line is a frame.
+ * message header. Gecko and JSC stacks have no "at " prefix: every non-empty line is a
+ * frame, except a leading "Name: message" header, which is dropped so that a stack with
+ * no frames yields none.
  */
 function stackFrameLines(stack: string): string[] {
   const lines = stack
@@ -104,8 +110,30 @@ function stackFrameLines(stack: string): string[] {
     .map((line) => line.trim())
     .filter(Boolean)
   const v8Frames = lines.filter((line) => line.startsWith("at "))
+  if (v8Frames.length > 0) {
+    return v8Frames
+  }
 
-  return v8Frames.length > 0 ? v8Frames : lines
+  const [firstLine, ...rest] = lines
+  return firstLine !== undefined && MESSAGE_HEADER.test(firstLine) ? rest : lines
+}
+
+/**
+ * Reads `stack` and `message` from a thrown value. Duck-typed rather than
+ * `instanceof Error`, so errors created in another realm (an iframe or an extension's
+ * isolated world) are read too. Returns null when there is no string stack.
+ */
+function readErrorStack(value: unknown): { stack: string; message: string } | null {
+  if (typeof value !== "object" || value === null || !("stack" in value)) {
+    return null
+  }
+
+  if (typeof value.stack !== "string") {
+    return null
+  }
+
+  const message = "message" in value && typeof value.message === "string" ? value.message : ""
+  return { stack: value.stack, message }
 }
 
 /**
@@ -132,16 +160,16 @@ function isExtensionOnlyStack(stack: string): boolean {
  * that wraps `fetch` puts only its own frames on the stack of our failed requests.
  */
 function isBrowserExtensionError(hint: EventHint): boolean {
-  const originalException = hint.originalException
-  if (!(originalException instanceof Error) || typeof originalException.stack !== "string") {
+  const error = readErrorStack(hint.originalException)
+  if (!error) {
     return false
   }
 
-  if (NETWORK_FAILURE_MESSAGE.test(originalException.message)) {
+  if (NETWORK_FAILURE_MESSAGE.test(error.message)) {
     return false
   }
 
-  return isExtensionOnlyStack(originalException.stack)
+  return isExtensionOnlyStack(error.stack)
 }
 
 export function filterClientSentryBreadcrumb(

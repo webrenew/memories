@@ -221,15 +221,55 @@ ${ownFrame}`
       expect(filterClientSentryEvent(event, { originalException })).toBe(event)
     })
 
-    it("should keep the event when a fetch-wrapping extension is the only frame of a network failure", () => {
-      const event = rewrittenEvent("TypeError", "Failed to fetch", "app:///executors/200.js")
+    it.each([
+      "Failed to fetch",
+      "Load failed",
+      "Load failed (memories.sh)",
+      "NetworkError when attempting to fetch resource.",
+      "The user aborted a request.",
+      "The operation was aborted.",
+    ])("should keep the event when a fetch-wrapping extension is the only frame of '%s'", (message) => {
+      const event = rewrittenEvent("TypeError", message, "app:///executors/200.js")
       const originalException = errorWithStack(
-        new TypeError("Failed to fetch"),
-        `TypeError: Failed to fetch
+        new TypeError(message),
+        `TypeError: ${message}
     at window.fetch (chrome-extension://abcdefghijklmnopabcdefghijklmnop/executors/200.js:1:300)`
       )
 
       expect(filterClientSentryEvent(event, { originalException })).toBe(event)
+    })
+
+    it("should drop the event when a JSC stack has a message header before extension frames", () => {
+      const event = rewrittenEvent("Error", "Extension failure", "app:///content.js")
+      const originalException = errorWithStack(
+        new Error("Extension failure"),
+        `Error: Extension failure
+connect@safari-web-extension://ABCDEF12-3456-7890-ABCD-EF1234567890/content.js:4:10`
+      )
+
+      expect(filterClientSentryEvent(event, { originalException })).toBeNull()
+    })
+
+    it("should keep the event when the stack is only a header that mentions an extension URL", () => {
+      const message = "see chrome-extension://abcdefghijklmnopabcdefghijklmnop/x.js:1:1"
+      const event = rewrittenEvent("Error", message, "<anonymous>")
+      const originalException = errorWithStack(new Error(message), `Error: ${message}`)
+
+      expect(filterClientSentryEvent(event, { originalException })).toBe(event)
+    })
+
+    it("should drop the event when an error from another realm has an extension-only stack", () => {
+      const value = "Cannot read properties of undefined (reading 'M_ID')"
+      const event = rewrittenEvent("TypeError", value, "app:///executors/200.js")
+      // Errors from another realm fail `instanceof Error` but still carry message and stack.
+      const originalException = {
+        name: "TypeError",
+        message: value,
+        stack: `TypeError: ${value}
+    at E (chrome-extension://abcdefghijklmnopabcdefghijklmnop/executors/200.js:1:1442)`,
+      }
+
+      expect(filterClientSentryEvent(event, { originalException })).toBeNull()
     })
 
     it("should keep the event when the stack also runs through our own bundle", () => {
@@ -268,7 +308,7 @@ ${ownFrame}`
       expect(filterClientSentryEvent(event, { originalException })).toBe(event)
     })
 
-    it("should keep the event when originalException is not an Error", () => {
+    it("should keep the event when originalException has no stack", () => {
       const event = rewrittenEvent("Error", "Non-Error rejection", "<anonymous>")
 
       expect(filterClientSentryEvent(event, { originalException: { reason: "not an error" } })).toBe(event)
