@@ -1,5 +1,7 @@
 import type { Breadcrumb, BreadcrumbHint, ErrorEvent, EventHint, StackFrame } from "@sentry/nextjs"
 
+import { isPageModified } from "./page-modifiers"
+
 const INJECTED_HOST_PREFIX = "[jshost]"
 const NULL_TAG_NAME_MESSAGE = "Cannot read properties of null (reading 'tagName')"
 
@@ -172,6 +174,18 @@ function isBrowserExtensionError(hint: EventHint): boolean {
   return isExtensionOnlyStack(error.stack)
 }
 
+// A React hydration mismatch: production error #418, or the React 19 dev message. Other
+// hydration codes (419 server-aborted boundary, 422/423 wrapped exceptions) are kept.
+const REACT_HYDRATION_MISMATCH =
+  /(?:react\.dev\/errors\/|reactjs\.org\/docs\/error-decoder\.html\?invariant=)418(?!\d)|Hydration failed because/i
+
+/** True when any exception value on the event is a React hydration mismatch. */
+function isReactHydrationMismatch(event: ErrorEvent): boolean {
+  return (event.exception?.values ?? []).some(
+    (exception) => typeof exception.value === "string" && REACT_HYDRATION_MISMATCH.test(exception.value)
+  )
+}
+
 export function filterClientSentryBreadcrumb(
   breadcrumb: Breadcrumb,
   _hint?: BreadcrumbHint
@@ -179,8 +193,19 @@ export function filterClientSentryBreadcrumb(
   return isInjectedHostBreadcrumb(breadcrumb) ? null : breadcrumb
 }
 
+/**
+ * Client `beforeSend`. Drops injected-host errors, errors thrown only by extension scripts,
+ * and React hydration mismatches (#418) on pages a translator or dark-mode extension
+ * rewrote (see `page-modifiers.ts`). Dropping the mismatch here also stops Sentry Replay
+ * from raising a "Hydration Error" issue (MEMORIES-7): Replay adds that marker in the
+ * client's `beforeSendEvent` hook, which only runs for events that survive `beforeSend`.
+ */
 export function filterClientSentryEvent(event: ErrorEvent, hint: EventHint): ErrorEvent | null {
   if (isInjectedHostNullTagNameError(event, hint) || isBrowserExtensionError(hint)) {
+    return null
+  }
+
+  if (isReactHydrationMismatch(event) && isPageModified()) {
     return null
   }
 
