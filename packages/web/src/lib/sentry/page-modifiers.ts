@@ -1,7 +1,8 @@
-// Detects pages that a translator or dark-mode extension rewrote before React hydrated
-// (MEMORIES-7). React 19 re-renders the root after a hydration mismatch and, in doing so,
-// strips <html> attributes and replaces the <head>/<body> nodes it owns, so by the time
-// the error reaches `beforeSend` most markers can be gone. The tracker therefore records
+// Detects pages that a translator (Chrome Translate, Edge's Microsoft Translator) or a
+// dark-mode extension rewrote before React hydrated (MEMORIES-7). React 19 re-renders the
+// root after a hydration mismatch and, in doing so, strips <html> attributes and replaces
+// the <head>/<body> nodes it owns, so by the time the error reaches `beforeSend` most
+// markers can be gone. The tracker therefore records
 // the first sighting of a marker in a sticky flag, starting before hydration.
 
 // Markers on <html>. These are the signal the observer relies on: Chrome Translate always
@@ -17,19 +18,29 @@ const HTML_MARKER_SELECTOR = [
 // Noir's styles.
 const HEAD_MARKER_SELECTOR = ['link[href*="translate_http"]', 'meta[name="darkreader"]', "style.darkreader", "style.noir"].join(",")
 
+// Microsoft Translator (Edge's built-in page translation) leaves no mark on <html>. It sets
+// these attributes on each element it translates, <title> and <body> elements alike, and wraps
+// text in <font _mstmutation="1"> without the dir/style that Chrome Translate's wrappers carry.
+const MICROSOFT_TRANSLATOR_ATTRIBUTES = ["_msttexthash", "_msthash"]
+const TRANSLATED_ELEMENT_SELECTOR = MICROSOFT_TRANSLATOR_ATTRIBUTES.map((name) => `[${name}]`).join(",")
+
+// Markers an attribute change can add: the <html> markers, or a translated element anywhere.
+const ATTRIBUTE_MARKER_SELECTOR = [HTML_MARKER_SELECTOR, TRANSLATED_ELEMENT_SELECTOR].join(",")
+
 // Every marker seen in the MEMORIES-7 replay recordings, for the whole-document check at
 // startup and at report time. Includes Translate's <font> text wrappers in <body>.
 export const PAGE_MODIFIER_SELECTOR = [
   HTML_MARKER_SELECTOR,
   HEAD_MARKER_SELECTOR,
   'font[dir="auto"][style*="vertical-align: inherit"]',
+  TRANSLATED_ELEMENT_SELECTOR,
 ].join(",")
 
 // The <html> attributes the HTML markers live in.
 const WATCHED_HTML_ATTRIBUTES = ["class", "data-darkreader-mode", "data-noir-inline-color-scheme"]
 
 let pageModified = false
-let observer: MutationObserver | null = null
+let observers: MutationObserver[] = []
 
 /** True when the document carries a page-modifier marker right now. Never throws. */
 export function hasPageModifierMarker(doc: Document): boolean {
@@ -54,13 +65,13 @@ function elementMatches(node: Node, selector: string): boolean {
 }
 
 /**
- * True when a batch of mutations adds a marker. Checks only the mutated nodes: the <html>
+ * True when a batch of mutations adds a marker. Checks only the mutated nodes: the changed
  * element for attribute changes, the added nodes for <head> child-list changes.
  */
 function mutationsAddMarker(mutations: MutationRecord[]): boolean {
   return mutations.some((mutation) => {
     if (mutation.type === "attributes") {
-      return elementMatches(mutation.target, HTML_MARKER_SELECTOR)
+      return elementMatches(mutation.target, ATTRIBUTE_MARKER_SELECTOR)
     }
 
     return Array.from(mutation.addedNodes).some((node) => elementMatches(node, HEAD_MARKER_SELECTOR))
@@ -70,17 +81,18 @@ function mutationsAddMarker(mutations: MutationRecord[]): boolean {
 /** Records a marker sighting once and stops watching. */
 function markModified(): void {
   pageModified = true
-  observer?.disconnect()
-  observer = null
+  observers.forEach((observer) => observer.disconnect())
+  observers = []
 }
 
 /**
  * Starts watching for page-modifier markers. Checks the whole document once now, then checks
- * each change to a watched <html> attribute or to the <head> child list, and keeps the result
- * once a marker is seen. Call it before hydration (from instrumentation-client).
+ * each change to a watched <html> attribute, to the <head> child list, or to a Microsoft
+ * Translator attribute on any element, and keeps the result once a marker is seen. Call it
+ * before hydration (from instrumentation-client).
  */
 export function trackPageModifications(doc: Document | undefined = currentDocument()): void {
-  if (!doc || pageModified || observer) {
+  if (!doc || pageModified || observers.length > 0) {
     return
   }
 
@@ -93,20 +105,34 @@ export function trackPageModifications(doc: Document | undefined = currentDocume
     return
   }
 
-  observer = new MutationObserver((mutations) => {
+  const onMutations = (mutations: MutationRecord[]): void => {
     if (mutationsAddMarker(mutations)) {
       markModified()
     }
-  })
-  observer.observe(doc.documentElement, { attributes: true, attributeFilter: WATCHED_HTML_ATTRIBUTES })
-  if (doc.head) {
-    observer.observe(doc.head, { childList: true })
   }
+
+  const rootObserver = new MutationObserver(onMutations)
+  rootObserver.observe(doc.documentElement, { attributes: true, attributeFilter: WATCHED_HTML_ATTRIBUTES })
+  if (doc.head) {
+    rootObserver.observe(doc.head, { childList: true })
+  }
+
+  // A second observer, because one observer holds a single set of options per node. Microsoft
+  // Translator marks elements anywhere in the document; the filter keeps every other attribute
+  // change in the subtree out of the callback.
+  const translatedElementObserver = new MutationObserver(onMutations)
+  translatedElementObserver.observe(doc.documentElement, {
+    attributes: true,
+    attributeFilter: MICROSOFT_TRANSLATOR_ATTRIBUTES,
+    subtree: true,
+  })
+
+  observers = [rootObserver, translatedElementObserver]
 }
 
-/** True while the tracker's observer is connected. */
+/** True while the tracker's observers are connected. */
 export function isTrackingPageModifications(): boolean {
-  return observer !== null
+  return observers.length > 0
 }
 
 /**
