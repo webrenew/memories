@@ -2,11 +2,12 @@
 // dark-mode extension rewrote before React hydrated (MEMORIES-7). React 19 re-renders the
 // root after a hydration mismatch and, in doing so, strips <html> attributes and replaces
 // the <head>/<body> nodes it owns, so by the time the error reaches `beforeSend` most
-// markers can be gone. The tracker therefore records
-// the first sighting of a marker in a sticky flag, starting before hydration.
+// markers can be gone. The tracker therefore records the first sighting of a marker in a
+// sticky flag, starting before hydration.
 
-// Markers on <html>. These are the signal the observer relies on: Chrome Translate always
-// sets html.translated-*, Dark Reader html[data-darkreader-mode], Noir html[data-noir-*].
+// Markers on <html>, watched through the attributes listed in WATCHED_HTML_ATTRIBUTES:
+// Chrome Translate sets html.translated-*, Dark Reader html[data-darkreader-mode], Noir
+// html[data-noir-*].
 const HTML_MARKER_SELECTOR = [
   "html.translated-ltr",
   "html.translated-rtl",
@@ -19,9 +20,10 @@ const HTML_MARKER_SELECTOR = [
 const HEAD_MARKER_SELECTOR = ['link[href*="translate_http"]', 'meta[name="darkreader"]', "style.darkreader", "style.noir"].join(",")
 
 // Microsoft Translator (Edge's built-in page translation) leaves no mark on <html>. It sets
-// these attributes on each element it translates, <title> and <body> elements alike, and wraps
-// text in <font _mstmutation="1"> without the dir/style that Chrome Translate's wrappers carry.
-const MICROSOFT_TRANSLATOR_ATTRIBUTES = ["_msttexthash", "_msthash"]
+// these attributes on each element it translates, <title> and <body> elements alike
+// (_mstaria-label where it translated an aria-label). Its <font _mstmutation="1"> text
+// wrappers lack the dir/style that Chrome Translate's carry; they match through _msthash.
+const MICROSOFT_TRANSLATOR_ATTRIBUTES = ["_msttexthash", "_msthash", "_mstaria-label"]
 const TRANSLATED_ELEMENT_SELECTOR = MICROSOFT_TRANSLATOR_ATTRIBUTES.map((name) => `[${name}]`).join(",")
 
 // Markers an attribute change can add: the <html> markers, or a translated element anywhere.

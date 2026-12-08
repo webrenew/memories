@@ -117,6 +117,20 @@ describe("page modifier tracking (MEMORIES-7)", () => {
     expect(filters.filterClientSentryEvent(reactErrorEvent(), {})).toBeNull()
   })
 
+  it.each(["_msttexthash", "_mstaria-label"])(
+    "should drop a hydration mismatch when Edge's translator sets only %s after startup",
+    async (attribute) => {
+      const page = cleanPage()
+      modifiers.trackPageModifications(page)
+
+      page.querySelector("main p")?.setAttribute(attribute, "150657")
+      await flushMutations()
+
+      expect(modifiers.isTrackingPageModifications()).toBe(false)
+      expect(filters.filterClientSentryEvent(reactErrorEvent(), {})).toBeNull()
+    }
+  )
+
   it("should keep watching and keep a hydration mismatch when only unmarked body attributes change", async () => {
     const page = cleanPage()
     modifiers.trackPageModifications(page)
