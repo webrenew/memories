@@ -65,11 +65,83 @@ describe("page modifier tracking (MEMORIES-7)", () => {
     ["Dark Reader style", 'lang="en"', '<style class="darkreader darkreader--sync" media="screen"></style>', ""],
     ["Noir html attribute", 'lang="en" data-noir-inline-color-scheme=""', "", ""],
     ["Noir style", 'lang="en"', '<style class="noir noir-dynamic" media="screen"></style>', ""],
+    ["Edge translator title", 'lang="zh-CN"', '<title _msttexthash="10767809" _msthash="0">工具</title>', ""],
+    ["Edge translator body element", 'lang="en"', "", '<button _msthash="6" _mstaria-label="150657" aria-label="搜索"></button>'],
   ])("should drop a hydration mismatch when the page shows %s at startup", (_name, htmlAttributes, head, body) => {
     modifiers.trackPageModifications(buildPage(htmlAttributes, `<meta charset="utf-8">${head}`, `<main>${body}</main>`))
     const event = reactErrorEvent()
 
     expect(filters.filterClientSentryEvent(event, {})).toBeNull()
+  })
+
+  // Microsoft Translator (Edge's built-in translation), as recorded in MEMORIES-7 replay
+  // 023f84c4 (Edge 158, zh-CN): no <html> class, _msttexthash/_msthash on <title> and on the
+  // translated <body> elements, text wrapped in <font _mstmutation="1"> without dir or style.
+  it("should drop a hydration mismatch when Edge's translator marked the page before startup", () => {
+    const page = buildPage(
+      'lang="zh-CN" class="light"',
+      '<meta charset="utf-8"><title _msttexthash="10767809" _msthash="0">工具</title>',
+      '<p _msttexthash="5663684" _msthash="8"><font _mstmutation="1" _msttexthash="5663684" _msthash="8">开始使用</font></p>'
+    )
+    modifiers.trackPageModifications(page)
+
+    expect(filters.filterClientSentryEvent(reactErrorEvent(), {})).toBeNull()
+  })
+
+  it("should drop a hydration mismatch when Edge's translator marks the title after startup and React then replaces it", async () => {
+    const page = cleanPage()
+    const title = page.createElement("title")
+    page.head.appendChild(title)
+    modifiers.trackPageModifications(page)
+
+    title.setAttribute("_msttexthash", "10767809")
+    title.setAttribute("_msthash", "0")
+    await flushMutations()
+    // React's root re-render after the mismatch replaces the <title> it owns.
+    title.remove()
+
+    expect(modifiers.hasPageModifierMarker(page)).toBe(false)
+    expect(filters.filterClientSentryEvent(reactErrorEvent(), {})).toBeNull()
+  })
+
+  it("should drop a hydration mismatch when Edge's translator marks a body element after startup", async () => {
+    const page = cleanPage()
+    modifiers.trackPageModifications(page)
+
+    const paragraph = page.querySelector("main p")
+    paragraph?.setAttribute("_msthash", "8")
+    await flushMutations()
+    paragraph?.removeAttribute("_msthash")
+
+    expect(modifiers.isTrackingPageModifications()).toBe(false)
+    expect(filters.filterClientSentryEvent(reactErrorEvent(), {})).toBeNull()
+  })
+
+  it.each(["_msttexthash", "_mstaria-label"])(
+    "should drop a hydration mismatch when Edge's translator sets only %s after startup",
+    async (attribute) => {
+      const page = cleanPage()
+      modifiers.trackPageModifications(page)
+
+      page.querySelector("main p")?.setAttribute(attribute, "150657")
+      await flushMutations()
+
+      expect(modifiers.isTrackingPageModifications()).toBe(false)
+      expect(filters.filterClientSentryEvent(reactErrorEvent(), {})).toBeNull()
+    }
+  )
+
+  it("should keep watching and keep a hydration mismatch when only unmarked body attributes change", async () => {
+    const page = cleanPage()
+    modifiers.trackPageModifications(page)
+
+    page.querySelector("main p")?.setAttribute("data-state", "open")
+    page.documentElement.setAttribute("lang", "zh-CN")
+    await flushMutations()
+    const event = reactErrorEvent()
+
+    expect(modifiers.isTrackingPageModifications()).toBe(true)
+    expect(filters.filterClientSentryEvent(event, {})).toBe(event)
   })
 
   it("should keep a hydration mismatch when the page has no modifier marker", () => {
